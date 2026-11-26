@@ -74,27 +74,91 @@ Ví dụ, bản develop cố định cổng `8000`. Bản production truyền `s
 
 ## Part 2: Docker
 
-### Exercise 2.1: Dockerfile questions
+### Bài 2.1 — Câu hỏi về Dockerfile
 
-1. Base image: [Your answer]
-2. Working directory: [Your answer]
-3. Why copy requirements.txt before application code? [Your answer]
-4. How do CMD and ENTRYPOINT differ? [Your answer]
+1. **Image nền.** `FROM python:3.11` chọn image có sẵn Python 3.11 và `pip`.
+2. **Thư mục làm việc.** `WORKDIR /app` đặt thư mục làm việc trong container thành `/app`. Các lệnh `COPY ... .` chép tệp vào đó, và lệnh `python app.py` cũng chạy từ thư mục này.
+3. **Sao chép `requirements.txt` trước mã ứng dụng.** Khi chỉ sửa `app.py`, Docker có thể dùng lại lớp đã cài thư viện. Khi `requirements.txt` thay đổi, lớp đó phải được tạo lại và Docker chạy lại `pip install`.
+4. **Khác biệt giữa `CMD` và `ENTRYPOINT`.** `CMD` cung cấp lệnh hoặc đối số mặc định. Đối số sau tên image trong `docker run` thay thế `CMD`. `ENTRYPOINT` chỉ định chương trình chính. Với `ENTRYPOINT` dạng exec, các đối số sau tên image được truyền vào chương trình đó. Dockerfile này chỉ dùng `CMD ["python", "app.py"]`, nên mặc định container khởi động agent.
 
-### Exercise 2.2: Build and run
+[Dockerfile bản develop](02-docker/develop/Dockerfile)
 
-[Paste the build and run commands and the response from the container.]
+### Bài 2.2 — Build và chạy container
 
-### Exercise 2.3: Image size comparison
+Gửi yêu cầu đến container đang chạy:
 
-- Develop: [X] MB
-- Production: [Y] MB
-- Difference relative to the develop image: [Z]%
-- Multi-stage build explanation: [Your answer]
+```bash
+curl -i -X POST 'http://localhost:8000/ask?question=What%20is%20Docker%3F'
+```
 
-### Exercise 2.4: Docker Compose stack
+Phản hồi thực tế:
 
-[Draw the service diagram and paste the result of a request through Nginx.]
+```http
+HTTP/1.1 200 OK
+content-type: application/json
+
+{"answer":"Container là cách đóng gói app để chạy ở mọi nơi. Build once, run anywhere!"}
+```
+
+Lệnh `docker images my-agent:develop` hiển thị image ID `194755040f6c`, dung lượng đĩa (`DISK USAGE`) **1.67 GB** và kích thước nội dung (`CONTENT SIZE`) **426 MB**. Sau khi kiểm tra, lệnh `docker stop day14-cp2-develop` trả về tên container đã dừng.
+
+### Bài 2.3 — So sánh kích thước image
+
+Kết quả từ `docker images my-agent`:
+
+| Image | ID | Dung lượng đĩa (DISK USAGE) | Kích thước nội dung (CONTENT SIZE) |
+| --- | --- | --- | --- |
+| `my-agent:develop` | `194755040f6c` | 1.67 GB (khoảng 1.670 MB) | 426 MB |
+| `my-agent:advanced` | `0384e69c124c` | 240 MB | 57.4 MB |
+
+So với bản develop, bản advanced giảm khoảng **85,6% dung lượng đĩa** theo phép tính `(1670 − 240) / 1670 × 100` và **86,5% kích thước nội dung** theo phép tính `(426 − 57.4) / 426 × 100`. Các tỷ lệ được tính từ số liệu đã làm tròn trong đầu ra.
+
+- **Giai đoạn builder.** Dùng `python:3.11-slim`, cài `gcc` và `libpq-dev`, rồi cài thư viện Python vào `/root/.local`.
+- **Giai đoạn runtime.** Bắt đầu từ một image `python:3.11-slim` mới, sao chép các thư viện Python đã cài cùng mã ứng dụng, rồi chạy Uvicorn bằng tài khoản `appuser`.
+- **Lý do image nhỏ hơn.** Image nền `slim` nhỏ hơn image `python:3.11` của bản develop. Các công cụ chỉ dùng khi build nằm ở giai đoạn builder nên không chiếm chỗ trong image runtime.
+
+[Dockerfile bản production](02-docker/production/Dockerfile)
+
+### Bài 2.4 — Docker Compose và Nginx
+
+```mermaid
+flowchart LR
+    Client["Máy khách (curl)"] -->|"HTTP cổng 80"| Nginx["nginx"]
+    Nginx -->|"Chuyển tiếp đến agent:8000"| Agent["agent (FastAPI)"]
+    Agent -.->|"REDIS_URL"| Redis["redis:6379"]
+    Agent -.->|"QDRANT_URL"| Qdrant["qdrant:6333"]
+```
+
+Nginx nhận yêu cầu trên cổng 80 và chuyển tiếp đến agent qua mạng Compose `internal`. Agent được cấu hình địa chỉ Redis và Qdrant qua biến môi trường. Compose đợi hai dịch vụ này vượt qua kiểm tra tình trạng trước khi khởi động agent. Mũi tên nét đứt biểu thị cấu hình kết nối. [docker-compose.yml](02-docker/production/docker-compose.yml) · [nginx.conf](02-docker/production/nginx/nginx.conf)
+
+```bash
+curl -i http://localhost/health
+curl -i -X POST http://localhost/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"Explain microservices"}'
+```
+
+**`GET /health`**
+
+```http
+HTTP/1.1 200 OK
+Server: nginx
+Content-Type: application/json
+
+{"status":"ok","uptime_seconds":32.9,"version":"2.0.0","timestamp":"2026-11-26T09:12:22.646300"}
+```
+
+**`POST /ask`**
+
+```http
+HTTP/1.1 200 OK
+Server: nginx
+Content-Type: application/json
+
+{"answer":"Agent đang hoạt động tốt! (mock response) Hỏi thêm câu hỏi đi nhé."}
+```
+
+Cả hai phản hồi đều trả về `200 OK` và có header `Server: nginx`. Kết quả xác nhận có thể kiểm tra `/health` và gửi câu hỏi dạng JSON tới `/ask` qua Nginx.
 
 ## Part 3: Cloud Deployment
 
@@ -161,3 +225,7 @@ Paste your curl -i outputs with keys and tokens redacted.
 | Điền Bài 1.1 bằng tiếng Việt | Đọc mã bản develop và soạn sáu nhận xét kèm dòng mã tham chiếu | [Ghi phần tự chỉnh sửa] | [Đối chiếu từng nhận xét với develop/app.py] |
 | Ghi lại kết quả Bài 1.2 | Chép hai phản hồi thực tế và giải thích cách truyền `question` | Chạy lại lệnh với `?question=Hello` | Kết quả thực tế trả về `200 OK` và trường `answer` |
 | Điền Bài 1.3 từ mã nguồn và kết quả đã chạy | Soạn bảng so sánh và tóm tắt kết quả kiểm tra | Chạy bản production, gọi hai endpoint và nhấn Ctrl+C | Cả hai endpoint trả về `200 OK`. Log ghi nhận hoàn tất shutdown trước traceback `KeyboardInterrupt`. |
+| Gợi ý và điền đáp án Bài 2.1 | Đọc Dockerfile bản develop và soạn bốn câu trả lời | Duyệt nội dung gợi ý trước khi điền | [Đối chiếu các lệnh với Dockerfile bản develop] |
+| Ghi kết quả Bài 2.2 | Tóm tắt phản hồi HTTP và hai cột kích thước image | Chạy curl, kiểm tra image và dừng container | Phản hồi trả về `200 OK`. Số liệu lấy từ `docker images my-agent:develop`. |
+| Ghi kết quả Bài 2.3 | Tính tỷ lệ giảm theo từng cột và giải thích hai giai đoạn build | Chạy `docker images my-agent` và cung cấp đầu ra | Số liệu lấy từ đầu ra thực tế. Mô tả hai giai đoạn dựa trên Dockerfile bản production. |
+| Ghi kết quả Bài 2.4 | Vẽ sơ đồ từ cấu hình Compose và Nginx, ghi lại mã HTTP và nội dung hai phản hồi | Chạy hai lệnh curl qua Nginx và cung cấp đầu ra | Cả hai phản hồi thực tế có `200 OK` và `Server: nginx`. |
