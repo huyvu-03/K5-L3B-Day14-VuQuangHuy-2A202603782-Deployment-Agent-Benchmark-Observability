@@ -256,25 +256,104 @@ Rate limiter giới hạn **số yêu cầu trong một khoảng thời gian**, 
 
 ## Part 5: Scaling & Reliability
 
-### Exercise 5.1: Health checks
+### Bài 5.1 — Kiểm tra tình trạng và mức độ sẵn sàng
 
-[Explain liveness versus readiness and record the observed responses.]
+**`curl -i http://localhost:8000/health`**
 
-### Exercise 5.2: Graceful shutdown
+```http
+HTTP/1.1 200 OK
+server: uvicorn
+content-type: application/json
 
-[Describe the shutdown behavior and record what you observed.]
+{"status":"ok","uptime_seconds":7.7,"version":"1.0.0","environment":"development","timestamp":"2026-11-26T09:33:14.021661+00:00","checks":{"memory":{"status":"ok","used_percent":14.3}}}
+```
 
-### Exercise 5.3: Stateless design
+**`curl -i http://localhost:8000/ready`**
 
-[Explain what happens when session state lives in process memory and how Redis shares it across replicas.]
+```http
+HTTP/1.1 200 OK
+server: uvicorn
+content-type: application/json
 
-### Exercise 5.4: Load balancing
+{"ready":true,"in_flight_requests":1}
+```
 
-[Record how you started three agent replicas and verified the stack through Nginx.]
+`/health` dùng để kiểm tra tiến trình còn phản hồi hay không. Kết quả ghi nhận trạng thái `ok`, thời gian chạy 7,7 giây và mức sử dụng bộ nhớ 14,3%. `/ready` dùng để quyết định có nên chuyển yêu cầu đến agent. Trong lần kiểm tra này, `ready: true` cho biết agent đã sẵn sàng. Bộ đếm `in_flight_requests` là 1 tại thời điểm tạo phản hồi.
 
-### Exercise 5.5: Test statelessness
+### Bài 5.2 — Dừng ứng dụng có kiểm soát
 
-[Paste the output of test_stateless.py and explain what it demonstrates.]
+Sau khi kiểm tra `/health` và `/ready`, nhấn Ctrl+C để gửi `SIGINT` (tín hiệu số 2). Uvicorn chờ ứng dụng hoàn tất bước shutdown trong trình xử lý vòng đời trước khi kết thúc tiến trình.
+
+```text
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+2026-11-26 16:34:16,065 INFO 🔄 Graceful shutdown initiated...
+2026-11-26 16:34:16,065 INFO ✅ Shutdown complete
+INFO:     Application shutdown complete.
+INFO:     Finished server process [15352]
+2026-11-26 16:34:16,065 INFO Received signal 2 — uvicorn will handle graceful shutdown
+```
+
+Log xác nhận bước shutdown đã hoàn tất sau Ctrl+C.
+
+**Kiểm tra với `SIGTERM`.** Chạy `curl -i -X POST 'http://localhost:8000/ask?question=Long%20task'` ở chế độ nền, đợi 0,05 giây rồi gửi `kill -TERM "$SERVER_PID"` đến tiến trình Uvicorn (PID 16181).
+
+```text
+INFO:     Shutting down
+INFO:     127.0.0.1:54058 - "POST /ask?question=Long%20task HTTP/1.1" 200 OK
+HTTP/1.1 200 OK
+{"answer":"Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận."}
+INFO:     Waiting for application shutdown.
+2026-11-26 16:52:28,056 INFO 🔄 Graceful shutdown initiated...
+2026-11-26 16:52:28,056 INFO ✅ Shutdown complete
+INFO:     Application shutdown complete.
+INFO:     Finished server process [16181]
+2026-11-26 16:52:28,056 INFO Received signal 15 — uvicorn will handle graceful shutdown
+```
+
+Yêu cầu đang xử lý vẫn nhận được `200 OK` sau khi Uvicorn bắt đầu dừng. Sau đó ứng dụng hoàn tất bước shutdown và tiến trình kết thúc. Tín hiệu số 15 xác nhận lần thử này dùng `SIGTERM`.
+
+### Bài 5.3 — Thiết kế stateless
+
+Nếu lưu lịch sử hội thoại trong RAM, mỗi replica giữ dữ liệu riêng. Ví dụ, Nginx chuyển câu hỏi đầu tiên đến replica A và câu hỏi tiếp theo đến replica B. Replica B sẽ thiếu lịch sử đã lưu ở A. Khi replica A khởi động lại, lịch sử trong RAM của nó cũng mất.
+
+Bản production lưu phiên dưới khóa `session:{session_id}` trong Redis. Khi máy khách gửi lại cùng `session_id` qua `POST /chat`, replica nhận yêu cầu có thể đọc lịch sử từ Redis rồi lưu thêm câu hỏi và câu trả lời vào cùng phiên. Mỗi lần lưu đặt lại thời hạn của phiên thành 3.600 giây. Nhờ dùng chung Redis, các replica có thể phục vụ cùng một phiên mà không cần Nginx chuyển mọi yêu cầu của phiên đó đến cùng một replica. Nếu ứng dụng dùng chế độ lưu dự phòng trong RAM, dữ liệu chỉ có trong tiến trình đã lưu nó. [Hàm lưu và đọc phiên](05-scaling-reliability/production/app.py#L59-L89) · [Xử lý yêu cầu chat](05-scaling-reliability/production/app.py#L129-L157)
+
+### Bài 5.4 — Cân bằng tải
+
+Kiểm tra trạng thái stack bằng `docker compose -p k5-day14-scaling ps`:
+
+| Container | Trạng thái | Cổng |
+| --- | --- | --- |
+| `k5-day14-scaling-agent-1` | Đang chạy, healthy | `8000/tcp` nội bộ |
+| `k5-day14-scaling-agent-2` | Đang chạy, healthy | `8000/tcp` nội bộ |
+| `k5-day14-scaling-agent-3` | Đang chạy, healthy | `8000/tcp` nội bộ |
+| `k5-day14-scaling-nginx-1` | Đang chạy | Cổng `8080` của máy chủ ánh xạ đến cổng `80` của Nginx |
+| `k5-day14-scaling-redis-1` | Đang chạy, healthy | `6379/tcp` nội bộ |
+
+Kết quả xác nhận cả ba replica đều đang chạy và vượt qua kiểm tra tình trạng. Có thể gửi yêu cầu đến Nginx qua `http://localhost:8080`. Bài 5.5 dùng trường `served_by` trong phản hồi để kiểm tra yêu cầu thực tế được chuyển đến các replica nào.
+
+### Bài 5.5 — Kiểm tra phiên dùng chung giữa các replica
+
+Chạy `python test_stateless.py`. Cả năm yêu cầu dùng cùng một phiên.
+
+```text
+Session ID: d358eadd-73d9-481c-a1ee-3632d60b9168
+Request 1: [instance-3bb924]
+Request 2: [instance-88c33e]
+Request 3: [instance-1254b9]
+Request 4: [instance-3bb924]
+Request 5: [instance-88c33e]
+Total requests: 5
+Instances used: {'instance-1254b9', 'instance-88c33e', 'instance-3bb924'}
+✅ All requests served despite different instances!
+
+--- Conversation History ---
+Total messages: 10
+✅ Session history preserved across all instances via Redis!
+```
+
+Nginx phân phối năm yêu cầu cho cả ba replica. Khi đọc lại phiên, lịch sử có đủ 10 tin nhắn, gồm năm câu hỏi và năm câu trả lời. Kết quả cho thấy mỗi replica có thể xử lý yêu cầu của cùng một phiên và truy cập lịch sử dùng chung qua Redis.
 
 ## Part 6: Production-readiness check
 
@@ -296,3 +375,9 @@ Rate limiter giới hạn **số yêu cầu trong một khoảng thời gian**, 
 | Ghi kết quả Bài 4.2–4.3 | Tóm tắt kết quả xác thực và đếm mã trạng thái từ log Uvicorn | Chạy bản production, lấy JWT và gửi 12 yêu cầu | Log ghi `200 OK` cho yêu cầu lấy JWT, sau đó ghi 10 phản hồi `200` và 2 phản hồi `429` cho `/ask`. |
 | Lấy phản hồi HTTP 429 cho Bài 4.3 | Gợi ý vòng lặp hiển thị phản hồi 429 đầu tiên và ghi lại kết quả | Chạy lại vòng lặp bằng `curl -i` | Phản hồi thực tế có mã `429`, số lượt còn lại bằng 0 và `retry-after: 59`. |
 | Gợi ý và điền phần giải thích Bài 4.4 | Soạn phần giải thích cách kiểm tra ngân sách, ghi nhận chi phí và phân biệt với giới hạn tần suất | Đọc mã và duyệt nội dung gợi ý trước khi điền | Các ngưỡng và mã HTTP được đối chiếu với `cost_guard.py` và luồng xử lý trong `app.py`. |
+| Ghi kết quả Bài 5.1 | Ghi mã HTTP, nội dung JSON và giải thích vai trò của hai endpoint | Chạy `curl -i` cho `/health` và `/ready` | Cả hai phản hồi thực tế có mã `200 OK`. |
+| Ghi kết quả Ctrl+C cho Bài 5.2 | Trích log và giải thích tín hiệu `SIGINT` | Nhấn Ctrl+C để dừng bản develop | Log ghi `Application shutdown complete.` và tín hiệu số 2. |
+| Ghi kết quả SIGTERM cho Bài 5.2 | Trích phản hồi curl và log shutdown | Gửi yêu cầu POST rồi gửi `SIGTERM` đến tiến trình máy chủ | Yêu cầu trả về `200 OK` sau khi bắt đầu shutdown. Log ghi nhận hoàn tất shutdown và tín hiệu số 15. |
+| Soạn phần giải thích Bài 5.3 | Đọc mã lưu phiên và giải thích cách các replica dùng chung lịch sử qua Redis | Đọc lại và duyệt bản nháp | Đã đọc soát nội dung Bài 5.3. |
+| Ghi kết quả Bài 5.4 | Tóm tắt trạng thái các container và ánh xạ cổng | Chạy `docker compose -p k5-day14-scaling ps` | Đầu ra hiển thị ba replica và Redis ở trạng thái `healthy`. Nginx ánh xạ cổng `8080` đến cổng `80`. |
+| Ghi kết quả Bài 5.5 | Trích đầu ra và giải thích kết quả kiểm tra lịch sử dùng chung | Chạy `python test_stateless.py` | Đầu ra ghi nhận năm yêu cầu do ba replica xử lý và 10 tin nhắn trong lịch sử phiên. |
