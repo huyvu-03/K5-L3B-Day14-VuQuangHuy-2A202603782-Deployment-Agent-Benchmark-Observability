@@ -160,22 +160,36 @@ Content-Type: application/json
 
 Cả hai phản hồi đều trả về `200 OK` và có header `Server: nginx`. Kết quả xác nhận có thể kiểm tra `/health` và gửi câu hỏi dạng JSON tới `/ask` qua Nginx.
 
-## Part 3: Cloud Deployment
+## Phần 3 — Triển khai lên cloud
 
-### Exercise 3.1 or 3.2: Deploy the Part 6 agent
+### Bài 3.1 — Triển khai agent Part 6 trên Railway
 
-- Platform: [Railway or Render]
-- Public URL: [Your deployed URL]
-- Deployment details and screenshots: [DEPLOYMENT.md](DEPLOYMENT.md)
-- CP6 endpoint checks: [Record the HTTP statuses for health, readiness, and POST /ask with and without a key.]
+- Nền tảng triển khai — Railway, với agent từ thư mục `06-lab-complete/` và Redis trong cùng dự án.
+- URL công khai — [Agent trên Railway](https://agent-production-31b4ea34.up.railway.app)
+- Lệnh kiểm tra và ảnh chụp — [DEPLOYMENT.md](DEPLOYMENT.md)
 
-### Railway and Render comparison
+| Yêu cầu | Mã HTTP thực tế |
+| --- | --- |
+| `GET /health` | `200` |
+| `GET /ready` | `200` |
+| `POST /ask` thiếu API key | `401` |
+| `POST /ask` có API key hợp lệ | `200` |
 
-[Compare railway.toml and render.yaml and explain the differences, or link evidence from a deployment on the second platform.]
+Kết quả cho thấy agent truy cập được Redis và yêu cầu gọi `/ask` phải có khóa hợp lệ. [Ảnh kết quả kiểm tra](screenshots/test.png)
 
-### Exercise 3.3: Cloud Run pipeline
+### So sánh cấu hình Railway và Render
 
-[Describe the CI/CD pipeline in 3–5 lines based on cloudbuild.yaml and service.yaml.]
+- Railway dùng `railway.toml` để chọn Dockerfile làm nguồn build và đặt đường dẫn kiểm tra `/health`. Cổng lắng nghe lấy từ biến `PORT`. Redis được tạo riêng trong dự án, sau đó agent tham chiếu URL kết nối qua biến môi trường. [Cấu hình Railway](06-lab-complete/railway.toml) · [Dockerfile](06-lab-complete/Dockerfile)
+- Render Blueprint dùng `render.yaml` để khai báo tài nguyên và biến môi trường. Bản mẫu Part 3 khai báo cả web service chạy Python lẫn Redis. Mẫu dành cho agent Part 6 dùng `runtime: docker` để chạy cùng Dockerfile, đặt `healthCheckPath: /health` và dùng `generateValue` hoặc `sync: false` để quản lý khóa ngoài mã nguồn. [Blueprint mẫu Part 3](03-cloud-deployment/render/render.yaml) · [Khung cấu hình Part 6](06-lab-complete/render.yaml)
+
+### Bài 3.3 — Pipeline Cloud Run
+
+1. `cloudbuild.yaml` cài thư viện và chạy `pytest` trước bước build.
+2. Docker build image, gắn tag theo `COMMIT_SHA` và `latest`, rồi đẩy cả hai tag lên registry.
+3. Cloud Build chạy `gcloud run deploy` với image theo `COMMIT_SHA` tại `asia-southeast1`.
+4. `service.yaml` là mẫu cấu hình dịch vụ riêng, khai báo tài nguyên, giới hạn số instance, các probe và biến lấy từ Secret Manager.
+
+[cloudbuild.yaml](03-cloud-deployment/production-cloud-run/cloudbuild.yaml) · [service.yaml](03-cloud-deployment/production-cloud-run/service.yaml)
 
 ## Part 4: API Security
 
@@ -401,3 +415,4 @@ Chạy đầy đủ `python check_production_ready.py` trong `06-lab-complete/` 
 | Ghi kết quả Bài 5.4 | Tóm tắt trạng thái các container và ánh xạ cổng | Chạy `docker compose -p k5-day14-scaling ps` | Đầu ra hiển thị ba replica và Redis ở trạng thái `healthy`. Nginx ánh xạ cổng `8080` đến cổng `80`. |
 | Ghi kết quả Bài 5.5 | Trích đầu ra và giải thích kết quả kiểm tra lịch sử dùng chung | Chạy `python test_stateless.py` | Đầu ra ghi nhận năm yêu cầu do ba replica xử lý và 10 tin nhắn trong lịch sử phiên. |
 | Triển khai các yêu cầu CP5 trong mã nguồn | Hoàn thiện agent, các cơ chế dùng Redis, cấu hình Docker và Railway, rồi chạy trình chấm | Xem lại kết quả và tự chạy lại trình chấm | Trợ lý chạy trình chấm đầy đủ trên WSL2 với Docker, đạt `PASS 12/12` và 41/41 kiểm tra. Đã tự chạy lại `python check_production_ready.py` và xác nhận kết quả. |
+| Hoàn thiện tài liệu CP6 từ ảnh chụp | Soạn tài liệu triển khai, so sánh Railway với Render và tóm tắt pipeline Cloud Run | Triển khai agent và Redis trên Railway, chạy bốn lệnh kiểm tra và lưu ảnh | Ảnh chụp ghi nhận triển khai thành công, trạng thái sẵn sàng và bốn mã HTTP `200`, `200`, `401`, `200`. |
