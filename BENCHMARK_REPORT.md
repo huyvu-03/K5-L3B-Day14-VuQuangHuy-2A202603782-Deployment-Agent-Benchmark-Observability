@@ -75,63 +75,64 @@ Retrieval increased token use and total estimated cost. It also improved accurac
 
 Start the candidate v2 agent with `MOCK_ERROR_RATE=0` and wait for `/health` before running `python eval/run_eval.py --url http://localhost:8002 --min-accuracy 0.85`. Pass `--baseline` with an approved evaluation report when regression checks are required. The script exits with code 1 if accuracy is below the threshold or a previously correct answer fails against the supplied baseline. Let the command’s exit code fail the CI job and mark that job as a required status check on the target branch to block merging on failure.
 
-## 4. Observability stack (production)
+## 4. Production observability
 
-### 4.1 Screenshot
+### 4.1 Grafana under load (Exercise 7.4)
 
-- [ ] Dashboard Grafana khi đang có tải (thấy rõ Golden Signals)
-- [ ] Một trace chậm trong Jaeger (thấy span nào chiếm thời gian)
-- [ ] Một trace lỗi trong Jaeger (có event `exception`)
-- [ ] Trang Alerts của Prometheus với ít nhất 1 alert đang **firing**
+Locust ran 30 users with a ramp-up of 5 users per second. The Grafana capture shows 18.5 requests/sec, a 1.18% error rate, 5 in-flight requests, and 3 available replicas. The matching Prometheus panel queries returned these readings:
 
-### 4.2 Thí nghiệm "phá hệ thống"
+| Observation | Result |
+| --- | --- |
+| `POST /ask` p95 | 296.35 ms |
+| `POST /ask` average | 246.38 ms |
+| Requests/sec by replica | `172.18.0.6:8000` at 6.11, `172.18.0.9:8000` at 6.24, `172.18.0.8:8000` at 6.20 |
+| Input / output tokens per second | 1342.3 / 716.2 |
+| `GET http://localhost:8080/metrics` | HTTP 404 |
 
-| # | Thay đổi | Alert nào firing | Thời gian từ lúc đổi → firing | Panel nào phản ánh rõ nhất |
-|---|---|---|---|---|
-| A | `MOCK_ERROR_RATE=0.2` | | | |
-| B | `MOCK_SLOW_RATE=0.3` | | | |
-| C | `LLM_MODEL=mock-llm-large` | | | |
-| D | `docker pause` 1 instance | | | |
-| E | `AGENT_VERSION=v1` | | | |
+The average was about 50 ms below p95, while the p99 line shows a much slower tail. The three per-replica rates were close, consistent with Nginx spreading requests across all three. v2 adds retrieved context to its input, which helps explain why input token throughput was higher. The Tokens/s chart stacks output on top of input. Prometheus scrapes each replica directly. Nginx blocks public access to `/metrics`. [Grafana dashboard under load](screenshots/grafana-dashboard.png)
 
-**Thí nghiệm E không làm alert nào firing. Bạn sẽ phát hiện loại sự cố này trong production bằng cách nào?**
+### 4.2 Alert experiments (Exercise 7.6)
 
-...
+The Prometheus rule tests completed with `SUCCESS` using `promtool` inside the Prometheus container. Both settings below were applied together while Locust kept sending traffic. Elapsed time starts when Compose was invoked to apply the settings. The Prometheus Alerts API was polled approximately every two seconds.
 
-### 4.3 Debug bằng trace
+| Change | Alert | First observed firing | Value at first observation | Dashboard panel |
+| --- | --- | --- | --- | --- |
+| `MOCK_ERROR_RATE=0.2` | `AgentHighErrorRate` | 93 s | 17.32% 5xx | Error rate |
+| `MOCK_SLOW_RATE=0.3` | `AgentHighLatencyP95` | 141 s | 1903 ms p95 | Latency p95 |
 
-Chọn 1 trace chậm nhất bạn tìm được:
+The error alert checks whether the one-minute `/ask` 5xx ratio stays above 5% for one minute. The latency alert checks whether the one-minute p95 stays above one second for two minutes. The measurement also includes container recreation, scrape timing, and the evaluation interval. [Both alerts firing](screenshots/prometheus-alert-firing.png) · [Alert rules](06-lab-complete/benchmark-observability/production/prometheus/alert_rules.yml)
 
-- `trace_id`: ...
-- Tổng thời gian: ... ms
-- Span chiếm nhiều thời gian nhất: ... (... ms, ...%)
-- Dòng log tương ứng (grep theo `trace_id`):
+Switching to v1 can lower answer quality while requests still return HTTP 200. Run the golden-dataset evaluation as a required CI check and re-evaluate a sample after deployment to catch regressions the infrastructure metrics do not measure.
+
+### 4.3 Trace and log correlation (Exercise 7.5)
+
+**Slow request.** Trace `c718e98d1bd93a94f39dc992193f871a` returned HTTP 200 in **1713.52 ms**. The `chat mock-llm-small` operation took **1692.18 ms**, or **98.8%** of the request. Retrieval took 19.33 ms. The enclosing `agent.run` and request spans include the same model call. [Slow trace](screenshots/jaeger-slow-trace.png)
 
 ```json
-
+{"ts":"2026-11-26T15:38:12.975620+00:00","level":"INFO","service":"observable-agent","instance":"9c03c0d00d9a","event":"llm_call","trace_id":"c718e98d1bd93a94f39dc992193f871a","span_id":"382f54167c7f1c47","request_id":"524853e50403","model":"mock-llm-small","agent_version":"v2","input_tokens":95,"output_tokens":55,"cost_usd":0.000047,"llm_ms":1691.5}
 ```
 
----
+**Failed request.** Trace `f418208b9b2b5040418e380d81cb6da5` returned HTTP 503 in **100.13 ms**. The `chat mock-llm-small` span lasted **75.23 ms** and recorded a `utils.mock_llm.LLMError` exception with the message `Upstream LLM error: 503 Service Unavailable (mock)`. [Failed trace with exception event](screenshots/jaeger-error-trace.png)
 
-## 5. Benchmark scaling (production, Locust headless, 100 users, 2 phút)
+```json
+{"ts":"2026-11-26T15:38:06.411713+00:00","level":"INFO","service":"observable-agent","instance":"9c03c0d00d9a","event":"llm_error","trace_id":"f418208b9b2b5040418e380d81cb6da5","span_id":"feffbaebb35d70e3","request_id":"80fb2f7023eb","error":"Upstream LLM error: 503 Service Unavailable (mock)"}
+```
 
-| Số instance | RPS | p50 (ms) | p95 (ms) | p99 (ms) | Failures |
-|---|---|---|---|---|---|
-| 1 | | | | | |
-| 3 | | | | | |
+## 5. Scaling benchmark (Exercise 7.7)
 
-**Giải thích kết quả:** Scale có cải thiện p95 không? Nút thắt nằm ở đâu?
+Each headless Locust run used 100 users, a ramp-up of 10 users/sec, and a two-minute duration with the same mock settings. The table uses the `Aggregated` row, which includes both `/ask` and `/health`.
 
-...
+| Replicas | RPS | p50 (ms) | p95 (ms) | p99 (ms) | Failures / requests |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 65.94 | 190 | 270 | 1700 | 77 / 7828 |
+| 3 | 66.11 | 190 | 220 | 1700 | 54 / 7908 |
 
----
+With three replicas, p95 fell by 50 ms, about 18.5%, while p50 and p99 stayed the same and throughput stayed near 66 RPS. This workload did not establish the maximum capacity of either setup. Locust uses paced users, and adding replicas does not shorten the simulated slow model call that dominates the p99 tail. The mock injects upstream failures randomly, so the lower failure count in this run alone does not establish that scaling reduced the error rate. [One-replica CSV](benchmark-results/scale_1_stats.csv) · [Three-replica CSV](benchmark-results/scale_3_stats.csv)
 
-## 6. Kết luận
+## 6. Takeaways
 
-- 3 điều bạn học được về benchmark & observability:
-  1. ...
-  2. ...
-  3. ...
-- Nếu đưa agent này lên production thật, bạn sẽ thêm metric / alert nào nữa?
+1. p99 revealed slow model calls concealed by the average during the default load test.
+2. Correlating a trace to a JSON log by `trace_id` identified the generation step as the source of both model delay and the simulated upstream failure.
+3. The quality gate detected answer regressions that HTTP status and latency metrics cannot see.
 
-...
+For a production deployment, add a synthetic request from outside the service and alert on the proxy’s own 5xx rate. The first CP8 startup returned Nginx errors while the agent could not import Uvicorn. The observability Dockerfile now installs dependencies into a runtime path shared with its non-root user. The benchmark results above are from the subsequent healthy runs.
