@@ -355,9 +355,28 @@ Total messages: 10
 
 Nginx phân phối năm yêu cầu cho cả ba replica. Khi đọc lại phiên, lịch sử có đủ 10 tin nhắn, gồm năm câu hỏi và năm câu trả lời. Kết quả cho thấy mỗi replica có thể xử lý yêu cầu của cùng một phiên và truy cập lịch sử dùng chung qua Redis.
 
-## Part 6: Production-readiness check
+## Part 6: Kiểm tra mức độ sẵn sàng triển khai
 
-[From 06-lab-complete/, run the full check_production_ready.py with Docker. Paste its “📋 Checklist Deliverable” section and the PASS 12/12 result here.]
+Chạy đầy đủ `python check_production_ready.py` trong `06-lab-complete/` bằng Ubuntu trên WSL2 với Docker.
+
+```text
+  📋 Checklist Deliverable
+     ✅ Dockerfile (multi-stage, < 500 MB)
+     ✅ docker-compose.yml (agent + redis)
+     ✅ .dockerignore
+     ✅ Health check endpoint (GET /health)
+     ✅ Readiness endpoint (GET /ready)
+     ✅ API Key authentication
+     ✅ Rate limiting
+     ✅ Cost guard
+     ✅ Config từ environment variables
+     ✅ Structured logging
+     ✅ Graceful shutdown
+     ✅ Public URL ready (Railway / Render config)
+----------------------------------------------------------------
+  Result: 12/12 tiêu chí đạt · 41/41 checks passed
+  🎉 PASS 12/12 — PRODUCTION READY! Deploy nào!
+```
 
 ## AI log
 
@@ -381,3 +400,4 @@ Nginx phân phối năm yêu cầu cho cả ba replica. Khi đọc lại phiên,
 | Soạn phần giải thích Bài 5.3 | Đọc mã lưu phiên và giải thích cách các replica dùng chung lịch sử qua Redis | Đọc lại và duyệt bản nháp | Đã đọc soát nội dung Bài 5.3. |
 | Ghi kết quả Bài 5.4 | Tóm tắt trạng thái các container và ánh xạ cổng | Chạy `docker compose -p k5-day14-scaling ps` | Đầu ra hiển thị ba replica và Redis ở trạng thái `healthy`. Nginx ánh xạ cổng `8080` đến cổng `80`. |
 | Ghi kết quả Bài 5.5 | Trích đầu ra và giải thích kết quả kiểm tra lịch sử dùng chung | Chạy `python test_stateless.py` | Đầu ra ghi nhận năm yêu cầu do ba replica xử lý và 10 tin nhắn trong lịch sử phiên. |
+| Triển khai các yêu cầu CP5 trong mã nguồn | Hoàn thiện agent, các cơ chế dùng Redis, cấu hình Docker và Railway, rồi chạy trình chấm | Xem lại kết quả và tự chạy lại trình chấm | Trợ lý chạy trình chấm đầy đủ trên WSL2 với Docker, đạt `PASS 12/12` và 41/41 kiểm tra. Đã tự chạy lại `python check_production_ready.py` và xác nhận kết quả. |
