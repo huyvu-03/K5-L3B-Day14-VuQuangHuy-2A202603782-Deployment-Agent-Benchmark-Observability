@@ -179,17 +179,80 @@ Cả hai phản hồi đều trả về `200 OK` và có header `Server: nginx`.
 
 ## Part 4: API Security
 
-### Exercise 4.1–4.3: Test results
+### Bài 4.1 — Xác thực bằng API key
 
-Paste your curl -i outputs with keys and tokens redacted.
+Gửi hai yêu cầu `POST /ask` với nội dung JSON `{"question":"Hello"}` đến bản develop.
 
-- Unauthorized request (401): [Output]
-- Authorized request (200): [Output]
-- Rate-limit loop (429): [Output]
+**Không gửi header `X-API-Key`:**
 
-### Exercise 4.4: Cost guard implementation
+```http
+HTTP/1.1 401 Unauthorized
+date: Thu, 26 Nov 2026 09:23:15 GMT
+server: uvicorn
+content-length: 67
+content-type: application/json
 
-[Explain how the budget is checked, how usage is recorded, and how a cost guard differs from a rate limiter.]
+{"detail":"Missing API key. Include header: X-API-Key: <your-key>"}
+```
+
+**Gửi header `X-API-Key: [đã che]`:**
+
+```http
+HTTP/1.1 200 OK
+date: Thu, 26 Nov 2026 09:23:20 GMT
+server: uvicorn
+content-length: 145
+content-type: application/json
+
+{"question":"Hello","answer":"Đây là câu trả lời từ AI agent (mock). Trong production, đây sẽ là response từ OpenAI/Anthropic."}
+```
+
+Ứng dụng từ chối yêu cầu thiếu khóa với mã `401`. Khi khóa trong header khớp với cấu hình, ứng dụng trả về `200` và câu trả lời từ mock LLM.
+
+### Bài 4.2–4.3 — Xác thực JWT và giới hạn tần suất
+
+**Bài 4.2.** Tài khoản `student` gọi `POST /auth/token` và nhận `200 OK`. JWT được dùng trong header `Authorization: Bearer [đã che]` khi gọi `POST /ask`.
+
+**Bài 4.3.** Trong 12 yêu cầu `POST /ask`, 10 yêu cầu đầu trả về `200 OK`, còn yêu cầu thứ 11 và 12 trả về `429 Too Many Requests`. Kết quả khớp với giới hạn 10 yêu cầu/phút của tài khoản `student`.
+
+Trích log Uvicorn:
+
+```text
+INFO:     127.0.0.1:50446 - "POST /auth/token HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58016 - "POST /ask HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58032 - "POST /ask HTTP/1.1" 429 Too Many Requests
+INFO:     127.0.0.1:58042 - "POST /ask HTTP/1.1" 429 Too Many Requests
+```
+
+Phản hồi thực tế từ `curl -i` khi chạy lại vòng lặp:
+
+```http
+HTTP/1.1 429 Too Many Requests
+date: Thu, 26 Nov 2026 09:26:54 GMT
+server: uvicorn
+x-ratelimit-limit: 10
+x-ratelimit-remaining: 0
+x-ratelimit-reset: 1795685275
+retry-after: 59
+content-length: 98
+content-type: application/json
+x-content-type-options: nosniff
+x-frame-options: DENY
+x-xss-protection: 1; mode=block
+referrer-policy: strict-origin-when-cross-origin
+
+{"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":59}}
+```
+
+Phản hồi xác nhận đã dùng hết 10 lượt trong cửa sổ 60 giây. Máy chủ yêu cầu đợi 59 giây trước khi thử lại.
+
+### Bài 4.4 — Kiểm soát chi phí
+
+Trước khi gọi mock LLM, endpoint `POST /ask` gọi `check_budget()` để kiểm tra chi phí đã phát sinh. Nếu tổng chi phí của dịch vụ đã chạm ngưỡng **10 USD**, ứng dụng trả về `503 Service Unavailable`. Nếu người dùng đã chạm hạn mức **1 USD/ngày**, ứng dụng trả về `402 Payment Required`. Sau khi tạo câu trả lời, ứng dụng ước tính số token đầu vào và đầu ra, tính chi phí theo đơn giá tương ứng, rồi dùng `record_usage()` để cập nhật mức sử dụng của người dùng và tổng chi phí.
+
+Rate limiter giới hạn **số yêu cầu trong một khoảng thời gian**, ví dụ 10 yêu cầu/phút đối với tài khoản `student`. Cost guard giới hạn **chi phí tích lũy**, vì các yêu cầu có độ dài khác nhau có thể tiêu tốn số token khác nhau. Bản demo lưu số liệu trong bộ nhớ và kiểm tra chi phí đã ghi nhận trước mỗi lần gọi, nên một yêu cầu được chấp nhận vẫn có thể đẩy tổng chi phí vượt ngưỡng.
+
+[Kiểm tra ngân sách và ghi nhận mức sử dụng](04-api-gateway/production/cost_guard.py#L60-L110) · [Luồng xử lý của endpoint](04-api-gateway/production/app.py#L140-L153)
 
 ## Part 5: Scaling & Reliability
 
@@ -229,3 +292,7 @@ Paste your curl -i outputs with keys and tokens redacted.
 | Ghi kết quả Bài 2.2 | Tóm tắt phản hồi HTTP và hai cột kích thước image | Chạy curl, kiểm tra image và dừng container | Phản hồi trả về `200 OK`. Số liệu lấy từ `docker images my-agent:develop`. |
 | Ghi kết quả Bài 2.3 | Tính tỷ lệ giảm theo từng cột và giải thích hai giai đoạn build | Chạy `docker images my-agent` và cung cấp đầu ra | Số liệu lấy từ đầu ra thực tế. Mô tả hai giai đoạn dựa trên Dockerfile bản production. |
 | Ghi kết quả Bài 2.4 | Vẽ sơ đồ từ cấu hình Compose và Nginx, ghi lại mã HTTP và nội dung hai phản hồi | Chạy hai lệnh curl qua Nginx và cung cấp đầu ra | Cả hai phản hồi thực tế có `200 OK` và `Server: nginx`. |
+| Ghi kết quả Bài 4.1 | Ghi lại hai phản hồi HTTP và che giá trị API key | Gửi hai yêu cầu curl, một yêu cầu thiếu khóa và một yêu cầu có khóa hợp lệ | Đầu ra thực tế lần lượt là `401 Unauthorized` và `200 OK`. |
+| Ghi kết quả Bài 4.2–4.3 | Tóm tắt kết quả xác thực và đếm mã trạng thái từ log Uvicorn | Chạy bản production, lấy JWT và gửi 12 yêu cầu | Log ghi `200 OK` cho yêu cầu lấy JWT, sau đó ghi 10 phản hồi `200` và 2 phản hồi `429` cho `/ask`. |
+| Lấy phản hồi HTTP 429 cho Bài 4.3 | Gợi ý vòng lặp hiển thị phản hồi 429 đầu tiên và ghi lại kết quả | Chạy lại vòng lặp bằng `curl -i` | Phản hồi thực tế có mã `429`, số lượt còn lại bằng 0 và `retry-after: 59`. |
+| Gợi ý và điền phần giải thích Bài 4.4 | Soạn phần giải thích cách kiểm tra ngân sách, ghi nhận chi phí và phân biệt với giới hạn tần suất | Đọc mã và duyệt nội dung gợi ý trước khi điền | Các ngưỡng và mã HTTP được đối chiếu với `cost_guard.py` và luồng xử lý trong `app.py`. |
